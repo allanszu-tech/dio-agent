@@ -1,0 +1,49 @@
+# Base de Conhecimento: Hardening de Servidores Debian (SSH + Serviços Web)
+
+## 1. Fundamentos do Ambiente Debian
+
+- **Gerenciamento de pacotes e atualizações:** `apt`, `apt-cache`, `/etc/apt/sources.list` e `/etc/apt/sources.list.d/`. Atualizações de segurança (`security.debian.org`) são fundamentais para corrigir vulnerabilidades conhecidas no kernel e em pacotes expostos (OpenSSH, Nginx, Apache, runtimes).
+- **Serviços e inicialização:** `systemd` gerencia unidades de serviço (`systemctl status`, `systemctl reload`, `systemctl restart`, `journalctl -u <servico>`). Mudanças de limites (`LimitNOFILE`, `ProtectSystem`, `PrivateTmp` quando aplicável) devem ser testadas para não impedir leitura de certificados, sockets ou arquivos estáticos.
+
+## 2. Endurecimento de SSH (`sshd`) em Servidores Remotos
+
+- **Risco crítico:** alterações incorretas em `/etc/ssh/sshd_config` ou `/etc/ssh/sshd_config.d/*.conf` podem impedir novos logins remotos.
+- **Controles principais:** ;
+    - `PubkeyAuthentication yes` e instalação prévia de chaves públicas válidas em `/root/.ssh/authorized_keys` (ou no usuário administrativo correspondente). 
+    - `PermitRootLogin`: avaliar `prohibit-password` quando o acesso `root` via chave é exigido pelo fluxo operacional, ou restringir/desabilitar login direto de `root` quando o fluxo usar usuário com `sudo`. 
+    - `PasswordAuthentication no`: aplicar **somente após** validar login por chave em uma nova sessão paralela. 
+    - `MaxAuthTries`, `LoginGraceTime`, `AllowUsers` / `AllowGroups` (quando o conjunto de contas/origens for conhecido e estável).
+    - **Validação obrigatória:** rodar `sshd -t` antes de recarregar o serviço `ssh` / `sshd`.
+
+## 3. Firewall e Rede (`nftables` / `ufw`) para SSH e Web
+
+- **Padrão de segurança:** política padrão `DROP` para tráfego de entrada (`input`) não autorizado, mantendo `OUTPUT` permissivo ou controlado conforme necessidade do servidor (ex.: acesso a repositórios, DNS, NTP, APIs externas), `lo` aceito e `ct state established,related` aceito.
+- **Portas típicas de serviço:** 
+    - SSH: porta configurada no `sshd` (ex.: `22/tcp` ou porta alternativa), idealmente restrita a IPs/faixas administrativas quando possível. 
+    - Web: `80/tcp` (HTTP, frequentemente usado para redirecionamento a HTTPS e validação ACME/Let's Encrypt) e `443/tcp` (HTTPS).
+- **Cuidados operacionais:** - Evitar sobrepor múltiplos front-ends de firewall sem coordenação (`ufw` + regras manuais brutas de `iptables`/`nftables`), o que gera ambiguidade e bloqueios inesperados. 
+- Em ambientes em nuvem ou atrás de *reverse proxy*/CDN, considerar como o IP de origem chega ao servidor e não bloquear *health checks* da plataforma.
+
+## 4. Segurança de Serviços Web e Aplicações Expostas
+
+- **Privilégios e sistema de arquivos:** 
+    - O processo do servidor web deve rodar com usuário de baixo privilégio (ex.: `www-data`), nunca como `root` nos *workers*. 
+    - Arquivos de código e configuração não devem ser graváveis pelo usuário do servidor web, exceto diretórios específicos estritamente necessários (ex.: uploads/cache, idealmente sem execução de scripts onde houver upload).
+- **Transporte e exposição:** 
+    - Usar HTTPS (TLS 1.2/1.3) com cifras modernas e redirecionamento de HTTP para HTTPS quando aplicável. 
+    - Evitar exposição de diretórios (`autoindex off`), arquivos ocultos/backups (`.git`, `.env`, `*.bak`) e informações excessivas de versão em cabeçalhos quando seguro fazê-lo.- **Estabilidade sob carga:** 
+    - Ajustar `worker_connections` / `ulimit -n` e timeouts para que medidas de proteção contra abuso não derrubem clientes legítimos em picos de acesso.
+
+## 5. Parâmetros de Kernel (`sysctl`) com Foco em Servidores Web
+
+- **Configuração modular:** colocar ajustes em `/etc/sysctl.d/99-hardening.conf` e aplicar com `sysctl --system` após revisar cada chave.
+- **Exemplos comuns e cuidados:** 
+    - `net.ipv4.tcp_syncookies = 1`: ajuda contra *SYN flood* sem bloquear conexões normais. 
+    - `net.ipv4.conf.all.rp_filter` / `default.rp_filter`: *strict* (`1`) pode causar problemas em cenários de roteamento assimétrico ou múltiplas interfaces/VPNs; nesses casos, avaliar `loose` (`2`) ou validação prévia. 
+    - `fs.protected_symlinks = 1` e `fs.protected_hardlinks = 1`: mitigam riscos de *symlink/hardlink attacks* em diretórios compartilhados como `/tmp`. 
+    - `kernel.dmesg_restrict = 1`: restringe leitura não privilegiada do buffer do kernel.
+
+## 6. Observabilidade, Logs e Recuperação
+
+- **Logs e trilha de auditoria:** manter `systemd-journald` / `rsyslog` funcionais e preservar logs de autenticação (`/var/log/auth.log` ou journal) e logs do servidor web para investigar falhas e tentativas de intrusão.
+- **Plano de reversão:** antes de cada etapa, manter cópia de segurança dos arquivos alterados e saber exatamente como restaurar o arquivo anterior e recarregar o serviço em caso de falha.
